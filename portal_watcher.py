@@ -65,10 +65,31 @@ def ask_phone(png):
     return None
 
 
+def pick_undergraduate(page):
+    """The page has Employee (default), Undergraduate and Postgraduate logins."""
+    word = re.compile(r"under\s*-?\s*graduate", re.I)
+    for select in page.locator("select:visible").all():  # dropdown
+        for label in select.locator("option").all_inner_texts():
+            if word.search(label):
+                select.select_option(label=label)
+                page.wait_for_load_state("networkidle")
+                return
+    for role in ("radio", "tab", "button", "link"):
+        item = page.get_by_role(role, name=word)
+        if item.count():
+            item.first.click()
+            break
+    else:
+        page.get_by_text(word).first.click(timeout=10000)
+    page.wait_for_load_state("networkidle")
+    page.wait_for_timeout(1000)
+
+
 def login(page, username, password):
     """Fill in the login form; you supply the captcha from your phone."""
     for _ in range(3):
         page.reload(wait_until="networkidle")  # fresh captcha
+        pick_undergraduate(page)
         answer = ask_phone(page.screenshot())  # taken before anything is filled in
         if not answer:
             return False
