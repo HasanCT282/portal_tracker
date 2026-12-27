@@ -1,0 +1,45 @@
+name: portal-watcher
+on:
+  workflow_dispatch:
+    inputs:
+      runs_left:
+        description: "Runs to chain (7 = about 38 hours)"
+        default: "7"
+permissions:
+  contents: read
+  actions: write
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: saved
+          key: session-${{ github.run_id }}
+          restore-keys: session-
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install playwright requests
+      - run: playwright install --with-deps chromium
+      - run: python -u portal_watcher.py
+        env:
+          PORTAL_URL: ${{ secrets.PORTAL_URL }}
+          PAGE_URL: ${{ secrets.PAGE_URL }}
+          PORTAL_USER: ${{ secrets.PORTAL_USER }}
+          PORTAL_PASS: ${{ secrets.PORTAL_PASS }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          TELEGRAM_USER: ${{ secrets.TELEGRAM_USER }}
+      - uses: actions/cache/save@v4
+        if: always() && hashFiles('saved/state.json') != ''
+        with:
+          path: saved
+          key: session-${{ github.run_id }}
+      - name: Start the next run
+        if: success() && fromJSON(inputs.runs_left) > 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEFT: ${{ inputs.runs_left }}
+        run: gh workflow run watch.yml --ref "$GITHUB_REF_NAME" -f runs_left=$((LEFT - 1))
