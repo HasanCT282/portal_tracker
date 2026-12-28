@@ -163,10 +163,79 @@ def alert(title, lines):
         time.sleep(10)
 
 
+def is_up(page):
+    try:
+        response = page.goto(os.environ["PORTAL_URL"], wait_until="load", timeout=60000)
+        return response is not None and response.status < 400 and logged_out_or_in(page)
+    except Exception as error:
+        print("Portal unreachable:", type(error).__name__)
+        return False
+
+
+def logged_out_or_in(page):
+    """A real page has some text; a blank one means the site is still struggling."""
+    return bool(read_lines(page))
+
+
+def wait_until_up(page, stop_at):
+    """Wait out an outage, then tell you the portal is back."""
+    was_down = False
+    while not is_up(page):
+        if not was_down:
+            notify("Portal is down. I will tell you when it is back.")
+            was_down = True
+        if time.time() > stop_at:
+            return
+        time.sleep(CHECK_EVERY)
+    if was_down:
+        call_me()
+        alert_back()
+
+
+def alert_back():
+    for _ in range(3):
+        notify("Portal is BACK. Log in and register now.")
+        time.sleep(10)
+
+
+def semester_link(page):
+    """'blue', 'grey' or None (not found) for the 'Semester Registration' item."""
+    for frame in page.frames:
+        try:
+            colors = frame.evaluate("""() => {
+                const wanted = /semester\\s+registration/i;
+                return [...document.querySelectorAll('body *')]
+                    .filter(e => !['SCRIPT', 'STYLE'].includes(e.tagName)
+                        && wanted.test(e.textContent)
+                        && ![...e.children].some(c => wanted.test(c.textContent))
+                        && e.getClientRects().length)
+                    .map(e => getComputedStyle(e).color);
+            }""")
+        except Exception:
+            continue
+        for color in colors:
+            r, g, b = (int(float(v)) for v in re.findall(r"[\d.]+", color)[:3])
+            if b - r > 60:
+                return "blue"
+        if colors:
+            return "grey"
+    return None
+
+
+def check_link(page, told):
+    """Alert once when the item turns blue. Returns whether you have been told."""
+    if not told and semester_link(page) == "blue":
+        alert("REGISTRATION is OPEN", ["Semester Registration has turned blue"])
+        return True
+    return told
+
+
 def main():
     with sync_playwright() as p:
         saved = "saved/state.json" if os.path.exists("saved/state.json") else None
         page = p.chromium.launch().new_context(storage_state=saved).new_page()
+        stop_at = time.time() + 5.5 * 3600  # GitHub ends jobs at 6 hours
+        wait_until_up(page, stop_at)
         url = open_session(page)
         if os.path.exists("saved/baseline.json"):
             with open("saved/baseline.json") as f:
@@ -179,25 +248,36 @@ def main():
                 notify("Already on the page, please check: " + " | ".join(present)[:300])
         save(page, url, baseline)
 
+        state = semester_link(page)
+        notify({"grey": "Semester Registration is still grey. Watching it.",
+                "blue": "Semester Registration is already BLUE.",
+                None: "Could not find Semester Registration on the watched page!"}[state])
+        told = check_link(page, False)
+
         failures = 0
-        stop_at = time.time() + 5.5 * 3600  # GitHub ends jobs at 6 hours
         while time.time() < stop_at:
             time.sleep(CHECK_EVERY + random.randint(0, 20))
             try:
-                page.goto(url, wait_until="networkidle", timeout=60000)
+                response = page.goto(url, wait_until="networkidle", timeout=60000)
+                if response is not None and response.status >= 500:
+                    raise RuntimeError("server error")
+                if failures >= 2:
+                    alert_back()
+                    failures = 0
                 if logged_out(page):
                     notify("Session expired. Captcha coming next.")
                     call_me("Portal session expired. Send the captcha in ntfy.")
                     url = sign_in(page)
                     save(page, url, baseline)
                     continue
+                told = check_link(page, told)
                 new = read_lines(page) - baseline
                 failures = 0
             except Exception as error:
                 failures += 1
                 print("Check failed:", type(error).__name__)
-                if failures == 5:
-                    notify("5 checks failed in a row. Look at the portal yourself.")
+                if failures == 2:
+                    notify("Portal seems down. I will tell you when it is back.")
                 continue
 
             if new:
